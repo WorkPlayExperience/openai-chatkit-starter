@@ -8,7 +8,6 @@ import {
   GREETING,
   CREATE_SESSION_ENDPOINT,
   WORKFLOW_ID,
-  CHATKIT_SCRIPT_URL,
   getThemeConfig,
 } from "@/lib/config";
 import { ErrorOverlay } from "./ErrorOverlay";
@@ -27,8 +26,6 @@ type ChatKitPanelProps = {
   onThemeRequest: (scheme: ColorScheme) => void;
 };
 
-type ScriptStatus = "idle" | "loading" | "ready" | "error";
-
 type ErrorState = {
   script: string | null;
   session: string | null;
@@ -38,6 +35,7 @@ type ErrorState = {
 
 const isBrowser = typeof window !== "undefined";
 const isDev = process.env.NODE_ENV !== "production";
+
 const createInitialErrors = (): ErrorState => ({
   script: null,
   session: null,
@@ -75,12 +73,14 @@ function ConfiguredChatKitPanel({
   const [errors, setErrors] = useState<ErrorState>(() => createInitialErrors());
   const [isInitializingSession, setIsInitializingSession] = useState(true);
   const isMountedRef = useRef(true);
+  const [scriptStatus, setScriptStatus] = useState<
+    "pending" | "ready" | "error"
+  >(() =>
+    isBrowser && window.customElements?.get("openai-chatkit")
+      ? "ready"
+      : "pending"
+  );
   const [widgetInstanceKey, setWidgetInstanceKey] = useState(0);
-  const {
-    status: scriptStatus,
-    error: scriptError,
-    retry: retryScript,
-  } = useChatKitScriptLoader(CHATKIT_SCRIPT_URL);
 
   const setErrorState = useCallback((updates: Partial<ErrorState>) => {
     setErrors((current) => ({ ...current, ...updates }));
@@ -93,25 +93,75 @@ function ConfiguredChatKitPanel({
   }, []);
 
   useEffect(() => {
-    if (!isMountedRef.current) return;
-    if (scriptStatus === "error") {
-      setIsInitializingSession(false);
-      setErrorState({ script: scriptError ?? "", retryable: true });
+    if (!isBrowser) {
       return;
     }
 
-    if (scriptStatus === "ready") {
-      setErrorState({ script: null, retryable: false });
+    let timeoutId: number | undefined;
+
+    const handleLoaded = () => {
+      if (!isMountedRef.current) {
+        return;
+      }
+      setScriptStatus("ready");
+      setErrorState({ script: null });
+    };
+
+    const handleError = (event: Event) => {
+      console.error("Failed to load chatkit.js for some reason", event);
+      if (!isMountedRef.current) {
+        return;
+      }
+      setScriptStatus("error");
+      const detail = (event as CustomEvent<unknown>)?.detail ?? "unknown error";
+      setErrorState({ script: `Error: ${detail}`, retryable: false });
+      setIsInitializingSession(false);
+    };
+
+    window.addEventListener("chatkit-script-loaded", handleLoaded);
+    window.addEventListener(
+      "chatkit-script-error",
+      handleError as EventListener
+    );
+
+    if (window.customElements?.get("openai-chatkit")) {
+      handleLoaded();
+    } else if (scriptStatus === "pending") {
+      timeoutId = window.setTimeout(() => {
+        if (!window.customElements?.get("openai-chatkit")) {
+          handleError(
+            new CustomEvent("chatkit-script-error", {
+              detail:
+                "ChatKit web component is unavailable. Verify that the script URL is reachable.",
+            })
+          );
+        }
+      }, 5000);
     }
-  }, [scriptStatus, scriptError, setErrorState]);
+
+    return () => {
+      window.removeEventListener("chatkit-script-loaded", handleLoaded);
+      window.removeEventListener(
+        "chatkit-script-error",
+        handleError as EventListener
+      );
+      if (timeoutId) {
+        window.clearTimeout(timeoutId);
+      }
+    };
+  }, [scriptStatus, setErrorState]);
 
   const handleResetChat = useCallback(() => {
     processedFacts.current.clear();
+    if (isBrowser) {
+      setScriptStatus(
+        window.customElements?.get("openai-chatkit") ? "ready" : "pending"
+      );
+    }
     setIsInitializingSession(true);
     setErrors(createInitialErrors());
-    retryScript();
     setWidgetInstanceKey((prev) => prev + 1);
-  }, [retryScript]);
+  }, []);
 
   const getClientSecret = useCallback(
     async (currentSecret: string | null) => {
@@ -195,7 +245,7 @@ function ConfiguredChatKitPanel({
             ? error.message
             : "Unable to start ChatKit session.";
         if (isMountedRef.current) {
-          setErrorState({ session: detail, retryable: true });
+          setErrorState({ session: detail, retryable: false });
         }
         throw error instanceof Error ? error : new Error(detail);
       } finally {
@@ -284,25 +334,15 @@ function ConfiguredChatKitPanel({
     onThreadChange: () => {
       processedFacts.current.clear();
     },
-    onLog: (entry) => {
-      if (isDev) {
-        console.info("[ChatKitPanel] chatkit.log", entry);
-      }
-    },
     onError: ({ error }: { error: unknown }) => {
-      const detail =
-        error instanceof Error
-          ? error.message
-          : typeof error === "string"
-            ? error
-            : "Unknown ChatKit error";
+      // Note that Chatkit UI handles errors for your users.
+      // Thus, your app code doesn't need to display errors on UI.
       console.error("ChatKit error", error);
-      setErrorState({ integration: detail, retryable: false });
     },
   });
 
   const activeError = errors.session ?? errors.integration;
-  const blockingError = errors.script ?? scriptError ?? activeError;
+  const blockingError = errors.script ?? activeError;
 
   if (isDev) {
     console.debug("[ChatKitPanel] render state", {
@@ -315,7 +355,7 @@ function ConfiguredChatKitPanel({
   }
 
   return (
-    <div className="relative flex min-h-[90vh] w-full flex-1 flex-col overflow-hidden rounded-2xl bg-white pb-8 shadow-sm transition-colors dark:bg-slate-900">
+    <div className="relative pb-8 flex h-[90vh] w-full rounded-2xl flex-col overflow-hidden bg-white shadow-sm transition-colors dark:bg-slate-900">
       <div className="flex items-start justify-between gap-3 border-b border-slate-200/60 bg-white/80 px-4 py-3 text-slate-700 backdrop-blur dark:border-slate-800/60 dark:bg-slate-900/70 dark:text-slate-200">
         <p className="text-sm font-semibold">案例报告</p>
       </div>
@@ -334,9 +374,7 @@ function ConfiguredChatKitPanel({
           fallbackMessage={
             blockingError || !isInitializingSession
               ? null
-              : scriptStatus === "loading"
-                ? "正在加载案例助手资源..."
-                : "正在启动案例助手会话..."
+              : "Loading assistant session..."
           }
           onRetry={blockingError && errors.retryable ? handleResetChat : null}
           retryLabel="Restart chat"
@@ -344,125 +382,6 @@ function ConfiguredChatKitPanel({
       </div>
     </div>
   );
-}
-
-function useChatKitScriptLoader(url: string): {
-  status: ScriptStatus;
-  error: string | null;
-  retry: () => void;
-} {
-  const [status, setStatus] = useState<ScriptStatus>("idle");
-  const [error, setError] = useState<string | null>(null);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    if (!isBrowser) {
-      return;
-    }
-
-    let cancelled = false;
-    let scriptEl = document.querySelector<HTMLScriptElement>(
-      "script[data-chatkit-loader]"
-    );
-
-    const handleReady = () => {
-      if (cancelled) return;
-      setStatus("ready");
-      setError(null);
-    };
-
-    const handleError = (event: Event) => {
-      if (cancelled) return;
-      console.error("Failed to load ChatKit script", event);
-      setStatus("error");
-      setError("无法加载 ChatKit 资源，请稍后重试。");
-    };
-
-    const handleLoaded = () => {
-      if (cancelled) return;
-      // Ensure the custom element is registered before marking ready
-      window.customElements
-        ?.whenDefined("openai-chatkit")
-        .then(handleReady)
-        .catch((error) => {
-          console.error("Failed to register ChatKit element", error);
-          handleError(
-            new CustomEvent("chatkit-script-error", {
-              detail: "ChatKit web component not available after load.",
-            })
-          );
-        });
-    };
-
-    const removeScript = () => {
-      scriptEl?.removeEventListener("load", handleLoaded);
-      scriptEl?.removeEventListener("error", handleError);
-      if (
-        scriptEl?.dataset.chatkitLoader &&
-        scriptEl.getAttribute("src") !== null
-      ) {
-        scriptEl.remove();
-        scriptEl = null;
-      }
-    };
-
-    // Always reset state for new attempt
-    setStatus("loading");
-    setError(null);
-
-    if (window.customElements?.get("openai-chatkit")) {
-      handleReady();
-      return undefined;
-    }
-
-    if (scriptEl && scriptEl.src !== url) {
-      removeScript();
-    }
-
-    if (!scriptEl) {
-      scriptEl = document.createElement("script");
-      scriptEl.src = url;
-      scriptEl.async = true;
-      scriptEl.dataset.chatkitLoader = "true";
-      document.head.appendChild(scriptEl);
-    }
-
-    scriptEl.addEventListener("load", handleLoaded);
-    scriptEl.addEventListener("error", handleError);
-
-    // Fallback: if the script loads without defining the component
-    const definitionTimeout = window.setTimeout(() => {
-      if (cancelled) return;
-      if (!window.customElements?.get("openai-chatkit")) {
-        handleError(
-          new CustomEvent("chatkit-script-error", {
-            detail: "ChatKit web component not available after load.",
-          })
-        );
-      }
-    }, 5000);
-
-    return () => {
-      cancelled = true;
-      scriptEl?.removeEventListener("load", handleLoaded);
-      scriptEl?.removeEventListener("error", handleError);
-      window.clearTimeout(definitionTimeout);
-    };
-  }, [url, attempt]);
-
-  const retry = useCallback(() => {
-    if (isBrowser) {
-      const existing = document.querySelector<HTMLScriptElement>(
-        "script[data-chatkit-loader]"
-      );
-      if (existing) {
-        existing.remove();
-      }
-    }
-    setAttempt((current) => current + 1);
-  }, []);
-
-  return { status, error, retry };
 }
 
 function extractErrorDetail(

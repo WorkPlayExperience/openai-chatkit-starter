@@ -1,24 +1,14 @@
-import type {
-  ColorScheme,
-  StartScreenPrompt,
-  ThemeOption,
-} from "@openai/chatkit";
+import { ColorScheme, StartScreenPrompt, ThemeOption } from "@openai/chatkit";
 
 export const WORKFLOW_ID =
   process.env.NEXT_PUBLIC_CHATKIT_WORKFLOW_ID?.trim() ?? "";
 
 export const CREATE_SESSION_ENDPOINT = "/api/create-session";
 
-export const CHATKIT_SCRIPT_URL =
-  process.env.NEXT_PUBLIC_CHATKIT_SCRIPT_URL?.trim() ??
-  "https://cdn.platform.openai.com/deployments/chatkit/chatkit.js";
-
-export const DOMAIN_KEY = process.env.NEXT_PUBLIC_CHATKIT_DOMAIN_KEY?.trim();
-
 export const STARTER_PROMPTS: StartScreenPrompt[] = [
 ];
 
-export const PLACEHOLDER_INPUT = "点击左侧上传文件，也可以直接键入案例";
+export const PLACEHOLDER_INPUT = "也可以直接输入案号";
 
 export const GREETING = "上传你的案例";
 
